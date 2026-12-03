@@ -1215,7 +1215,7 @@ public class DocumentActivity extends Activity
 						android.graphics.pdf.PdfDocument.Page outputPage =
 								pdf.startPage(pageIndex + 1);
 						android.graphics.Rect content = outputPage.getInfo().getContentRect();
-						com.artifex.mupdf.fitz.Point pageSize = core.getPageSize(pageIndex);
+						android.graphics.PointF pageSize = core.getPageSize(pageIndex);
 						float scale = Math.min(content.width() / pageSize.x,
 								content.height() / pageSize.y);
 						int bitmapWidth = Math.max(1, Math.round(pageSize.x * scale));
@@ -1229,9 +1229,9 @@ public class DocumentActivity extends Activity
 							Canvas canvas = outputPage.getCanvas();
 							int left = content.left + (content.width() - bitmapWidth) / 2;
 							int top = content.top + (content.height() - bitmapHeight) / 2;
-							android.graphics.Rect destination = new android.graphics.Rect(
+							android.graphics.Rect destinationRect = new android.graphics.Rect(
 									left, top, left + bitmapWidth, top + bitmapHeight);
-							canvas.drawBitmap(bitmap, null, destination, null);
+							canvas.drawBitmap(bitmap, null, destinationRect, null);
 							writtenPages.add(pageIndex);
 						} finally {
 							cookie.destroy();
