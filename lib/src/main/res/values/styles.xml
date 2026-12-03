@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<style name="Theme.ClaPDF" parent="Theme.Material3.DayNight.NoActionBar">
+		<item name="colorPrimary">@color/reader_primary</item>
+		<item name="colorOnPrimary">@color/reader_on_primary</item>
+		<item name="colorSurface">@color/reader_surface</item>
+		<item name="colorOnSurface">@color/reader_on_surface</item>
+		<item name="android:colorBackground">@color/reader_surface</item>
+		<item name="android:windowLightStatusBar">false</item>
+	</style>
+</resources>

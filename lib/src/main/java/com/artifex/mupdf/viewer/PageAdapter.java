@@ -19,7 +19,7 @@ public class PageAdapter extends BaseAdapter {
 	private final SparseArray<PointF> mPageSizes = new SparseArray<PointF>();
 	private       Bitmap mSharedHqBm1;
 	private       Bitmap mSharedHqBm2;
-	private       boolean mDarkMode;
+	private       int mPageTheme = ReaderAppearance.THEME_DAY;
 
 	public PageAdapter(Context c, MuPDFCore core) {
 		mContext = c;
@@ -72,7 +72,11 @@ public class PageAdapter extends BaseAdapter {
 	}
 
 	public void setDarkMode(boolean darkMode) {
-		mDarkMode = darkMode;
+		setPageTheme(darkMode ? ReaderAppearance.THEME_NIGHT : ReaderAppearance.THEME_DAY);
+	}
+
+	public void setPageTheme(int pageTheme) {
+		mPageTheme = pageTheme;
 	}
 
 	public synchronized View getView(final int position, View convertView, ViewGroup parent) {
@@ -93,7 +97,7 @@ public class PageAdapter extends BaseAdapter {
 		} else {
 			pageView = (PageView) convertView;
 		}
-		pageView.setDarkMode(mDarkMode);
+		pageView.setPageTheme(mPageTheme);
 
 		PointF pageSize = mPageSizes.get(position);
 		if (pageSize != null) {

@@ -103,13 +103,21 @@ public class PageView extends ViewGroup {
 	private static final int LINK_COLOR = 0x800066cc;
 	private static final int BOX_COLOR = 0xFF4444FF;
 	private static final int BACKGROUND_COLOR = 0xFFFFFFFF;
-	private static final int DARK_BACKGROUND_COLOR = Color.BLACK;
+	private static final int SEPIA_BACKGROUND_COLOR = 0xFFF4ECD8;
+	private static final int DARK_BACKGROUND_COLOR = 0xFF1C1C1E;
 	private static final ColorMatrixColorFilter INVERT_COLOR_FILTER = new ColorMatrixColorFilter(new ColorMatrix(new float[] {
-		-1, 0, 0, 0, 255,
-		0, -1, 0, 0, 255,
-		0, 0, -1, 0, 255,
+		-0.788f, 0, 0, 0, 229,
+		0, -0.788f, 0, 0, 229,
+		0, 0, -0.8f, 0, 234,
 		0, 0, 0, 1, 0
 	}));
+	private static final ColorMatrixColorFilter SEPIA_COLOR_FILTER = new ColorMatrixColorFilter(
+			new ColorMatrix(new float[] {
+					0.725f, 0, 0, 0, 59,
+					0, 0.729f, 0, 0, 50,
+					0, 0, 0.69f, 0, 40,
+					0, 0, 0, 1, 0
+			}));
 	private static final int PROGRESS_DIALOG_DELAY = 200;
 
 	protected final Context mContext;
@@ -144,7 +152,7 @@ public class PageView extends ViewGroup {
 	private       boolean   mIsBlank;
 	private       boolean   mNeedsMeasure = true;
 	private       boolean   mHighlightLinks;
-	private       boolean   mDarkMode;
+	private       int       mPageTheme = ReaderAppearance.THEME_DAY;
 
 	private       ImageView mErrorIndicator;
 
@@ -164,14 +172,18 @@ public class PageView extends ViewGroup {
 	}
 
 	public void setDarkMode(boolean darkMode) {
-		mDarkMode = darkMode;
-		ColorMatrixColorFilter filter = darkMode ? INVERT_COLOR_FILTER : null;
+		setPageTheme(darkMode ? ReaderAppearance.THEME_NIGHT : ReaderAppearance.THEME_DAY);
+	}
+
+	public void setPageTheme(int pageTheme) {
+		mPageTheme = pageTheme;
+		ColorMatrixColorFilter filter = getPageColorFilter();
 		if (mEntire != null) {
-			((OpaqueImageView)mEntire).setDarkMode(darkMode);
+			((OpaqueImageView)mEntire).setDarkMode(pageTheme != ReaderAppearance.THEME_DAY);
 			mEntire.setColorFilter(filter);
 		}
 		if (mPatch != null) {
-			((OpaqueImageView)mPatch).setDarkMode(darkMode);
+			((OpaqueImageView)mPatch).setDarkMode(pageTheme != ReaderAppearance.THEME_DAY);
 			mPatch.setColorFilter(filter);
 		}
 		if (mErrorIndicator != null)
@@ -180,7 +192,25 @@ public class PageView extends ViewGroup {
 	}
 
 	private int getPageBackgroundColor() {
-		return mDarkMode ? DARK_BACKGROUND_COLOR : BACKGROUND_COLOR;
+		switch (mPageTheme) {
+		case ReaderAppearance.THEME_SEPIA:
+			return SEPIA_BACKGROUND_COLOR;
+		case ReaderAppearance.THEME_NIGHT:
+			return DARK_BACKGROUND_COLOR;
+		default:
+			return BACKGROUND_COLOR;
+		}
+	}
+
+	private ColorMatrixColorFilter getPageColorFilter() {
+		switch (mPageTheme) {
+		case ReaderAppearance.THEME_SEPIA:
+			return SEPIA_COLOR_FILTER;
+		case ReaderAppearance.THEME_NIGHT:
+			return INVERT_COLOR_FILTER;
+		default:
+			return null;
+		}
 	}
 
 	private void reinit() {
@@ -345,8 +375,8 @@ public class PageView extends ViewGroup {
 		if (mEntire == null) {
 			mEntire = new OpaqueImageView(mContext);
 			mEntire.setScaleType(ImageView.ScaleType.MATRIX);
-			((OpaqueImageView)mEntire).setDarkMode(mDarkMode);
-			mEntire.setColorFilter(mDarkMode ? INVERT_COLOR_FILTER : null);
+			((OpaqueImageView)mEntire).setDarkMode(mPageTheme != ReaderAppearance.THEME_DAY);
+			mEntire.setColorFilter(getPageColorFilter());
 			addView(mEntire);
 		}
 
@@ -702,8 +732,8 @@ public class PageView extends ViewGroup {
 				// Create the mPatch image view if not already done
 				mPatch = new OpaqueImageView(mContext);
 				mPatch.setScaleType(ImageView.ScaleType.MATRIX);
-				((OpaqueImageView)mPatch).setDarkMode(mDarkMode);
-				mPatch.setColorFilter(mDarkMode ? INVERT_COLOR_FILTER : null);
+				((OpaqueImageView)mPatch).setDarkMode(mPageTheme != ReaderAppearance.THEME_DAY);
+				mPatch.setColorFilter(getPageColorFilter());
 				addView(mPatch);
 
 				if (mSearchView != null)

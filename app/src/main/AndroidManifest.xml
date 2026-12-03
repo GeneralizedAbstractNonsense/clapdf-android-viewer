@@ -5,6 +5,7 @@
 	<application
 		android:label="ClaPDF Viewer"
 		android:icon="@drawable/ic_clapdf"
+		android:theme="@style/Theme.ClaPDF"
 		>
 		<activity
 			android:name="com.artifex.mupdf.viewer.app.LibraryActivity"

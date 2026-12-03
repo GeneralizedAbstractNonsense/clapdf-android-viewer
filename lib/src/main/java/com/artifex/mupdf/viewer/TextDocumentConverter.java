@@ -7,6 +7,7 @@ import org.xmlpull.v1.XmlPullParserException;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -28,6 +29,10 @@ final class TextDocumentConverter {
 	}
 
 	static void convertCsv(InputStream input, OutputStream output) throws IOException {
+		convertCsv(input, output, "");
+	}
+
+	static void convertCsv(InputStream input, OutputStream output, String userCss) throws IOException {
 		BufferedReader bufferedReader = new BufferedReader(
 				new InputStreamReader(input, StandardCharsets.UTF_8));
 		char delimiter = detectDelimiter(bufferedReader);
@@ -35,7 +40,7 @@ final class TextDocumentConverter {
 		BufferedWriter writer = new BufferedWriter(
 				new OutputStreamWriter(output, StandardCharsets.UTF_8));
 
-		writeHtmlStart(writer);
+		writeHtmlStart(writer, userCss);
 
 		boolean inQuotes = false;
 		boolean rowStarted = false;
@@ -107,6 +112,70 @@ final class TextDocumentConverter {
 		writer.flush();
 	}
 
+	static void convertText(InputStream input, OutputStream output, String userCss) throws IOException {
+		BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8));
+		BufferedWriter writer = new BufferedWriter(
+				new OutputStreamWriter(output, StandardCharsets.UTF_8));
+		writeHtmlStart(writer, userCss);
+		writer.write("<pre>");
+		int value = reader.read();
+		if (value == 0xfeff)
+			value = reader.read();
+		while (value != -1) {
+			writeEscaped(writer, (char)value);
+			value = reader.read();
+		}
+		writer.write("</pre></body></html>");
+		writer.flush();
+	}
+
+	static void convertHtml(InputStream input, OutputStream output, String userCss) throws IOException {
+		ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+		byte[] chunk = new byte[8192];
+		int count;
+		while ((count = input.read(chunk)) != -1)
+			buffer.write(chunk, 0, count);
+		String html = new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+		if (!userCss.isEmpty()) {
+			String style = "<style>" + userCss + "</style>";
+			String lower = html.toLowerCase(java.util.Locale.ROOT);
+			int headEnd = lower.indexOf("</head>");
+			if (headEnd >= 0) {
+				html = html.substring(0, headEnd) + style + html.substring(headEnd);
+			} else {
+				int bodyStart = lower.indexOf("<body");
+				if (bodyStart >= 0)
+					html = html.substring(0, bodyStart) + "<head>" + style + "</head>"
+							+ html.substring(bodyStart);
+				else
+					html = "<html><head>" + style + "</head><body>" + html + "</body></html>";
+			}
+		}
+		output.write(html.getBytes(StandardCharsets.UTF_8));
+	}
+
+	static void injectFictionBookCss(InputStream input, OutputStream output, String userCss)
+			throws IOException {
+		ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+		byte[] chunk = new byte[8192];
+		int count;
+		while ((count = input.read(chunk)) != -1)
+			buffer.write(chunk, 0, count);
+		String xml = new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+		if (!userCss.isEmpty()) {
+			String lower = xml.toLowerCase(java.util.Locale.ROOT);
+			int rootStart = lower.indexOf("<fictionbook");
+			int rootEnd = rootStart < 0 ? -1 : lower.indexOf('>', rootStart);
+			if (rootEnd < 0)
+				throw new IOException("Invalid FictionBook document root");
+			String style = "<stylesheet type=\"text/css\">"
+					+ userCss.replace("&", "&amp;").replace("<", "&lt;")
+					+ "</stylesheet>";
+			xml = xml.substring(0, rootEnd + 1) + style + xml.substring(rootEnd + 1);
+		}
+		output.write(xml.getBytes(StandardCharsets.UTF_8));
+	}
+
 	static void convertOdt(InputStream input, OutputStream output) throws IOException {
 		try (ZipInputStream zip = new ZipInputStream(input)) {
 			ZipEntry entry;
@@ -130,7 +199,7 @@ final class TextDocumentConverter {
 		try {
 			parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false);
 			parser.setInput(input, null);
-			writeHtmlStart(writer);
+			writeHtmlStart(writer, "");
 			int event = parser.getEventType();
 			while (event != XmlPullParser.END_DOCUMENT) {
 				String name = parser.getName();
@@ -310,7 +379,7 @@ final class TextDocumentConverter {
 		return best == 1 ? ';' : best == 2 ? '\t' : ',';
 	}
 
-	private static void writeHtmlStart(BufferedWriter writer) throws IOException {
+	private static void writeHtmlStart(BufferedWriter writer, String userCss) throws IOException {
 		writer.write("<!doctype html><html><head><meta charset=\"utf-8\"><style>"
 				+ "body{font-family:sans-serif;margin:1em}"
 				+ "table{border-collapse:collapse;width:max-content;font-size:13pt}"
@@ -318,7 +387,7 @@ final class TextDocumentConverter {
 				+ "tr:nth-child(even){background-color:#fafafc}"
 				+ "td{border:1px solid #888;padding:8px 12px;vertical-align:top;white-space:nowrap}"
 				+ "p{margin:.5em 0}ul{padding-left:2em}"
-				+ "</style></head><body>");
+				+ userCss + "</style></head><body>");
 	}
 
 	private static void writeEscaped(BufferedWriter writer, char c) throws IOException {

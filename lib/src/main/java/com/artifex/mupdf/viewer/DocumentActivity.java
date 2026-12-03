@@ -26,8 +26,10 @@ import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Typeface;
 import android.graphics.Insets;
 import android.graphics.Rect;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.ShapeDrawable;
 import android.graphics.drawable.shapes.RectShape;
 import android.net.Uri;
@@ -44,9 +46,11 @@ import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.ActionMode;
+import android.view.Gravity;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -55,10 +59,18 @@ import android.view.animation.TranslateAnimation;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.Button;
+import android.widget.CompoundButton;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.RelativeLayout;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.ViewAnimator;
@@ -68,6 +80,8 @@ import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
 import com.artifex.mupdf.fitz.Cookie;
+import com.google.android.material.bottomsheet.BottomSheetBehavior;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
 
 import java.io.FileNotFoundException;
 import java.io.File;
@@ -94,6 +108,7 @@ public class DocumentActivity extends Activity
 	private FileSeekableInputStream convertedDocumentStream;
 	private Uri mSourceUri;
 	private String mSourceMimeType;
+	private long mSourceSize = -1;
 	private String       mDocTitle;
 	private String       mDocKey;
 	private ReaderView   mDocView;
@@ -129,11 +144,19 @@ public class DocumentActivity extends Activity
 	private ArrayList<OutlineActivity.Item> mFlatOutline;
 	private boolean mReturnToLibraryActivity = false;
 	private boolean mDarkMode;
+	private boolean mSpreadsheetDocument;
+	private ReaderAppearance mAppearance = new ReaderAppearance();
+	private View mNightLightOverlay;
+	private RelativeLayout mRootLayout;
 
 	protected int mDisplayDPI;
 	private int mLayoutEM = 10;
 	private int mLayoutW = 312;
 	private int mLayoutH = 504;
+
+	private enum ConvertedFormat {CSV, TEXT, HTML, EPUB, FICTIONBOOK, XLSX}
+	private static final int SPREADSHEET_LAYOUT_WIDTH = 2400;
+	private static final int SPREADSHEET_LAYOUT_HEIGHT = 20000;
 
 	protected Insets systemInsets = Insets.NONE;
 
@@ -245,7 +268,17 @@ public class DocumentActivity extends Activity
 		Log.i(APP, "Opening document " + uri);
 
 		if (isCsvDocument(mimetype, mDocTitle))
-			return openConvertedDocument(uri, cr);
+			return openConvertedDocument(uri, cr, ConvertedFormat.CSV);
+		if (isXlsxDocument(mimetype, mDocTitle))
+			return openConvertedDocument(uri, cr, ConvertedFormat.XLSX);
+		if (isPlainTextDocument(mimetype, mDocTitle))
+			return openConvertedDocument(uri, cr, ConvertedFormat.TEXT);
+		if (isHtmlDocument(mimetype, mDocTitle))
+			return openConvertedDocument(uri, cr, ConvertedFormat.HTML);
+		if (isEpubDocument(mimetype, mDocTitle))
+			return openConvertedDocument(uri, cr, ConvertedFormat.EPUB);
+		if (isFictionBookDocument(mimetype, mDocTitle))
+			return openConvertedDocument(uri, cr, ConvertedFormat.FICTIONBOOK);
 
 		InputStream is = cr.openInputStream(uri);
 		byte[] buf = null;
@@ -292,44 +325,133 @@ public class DocumentActivity extends Activity
 				|| type.equals("text/x-csv")
 				|| type.equals("application/csv")
 				|| type.equals("application/x-csv")
-				|| type.equals("application/vnd.ms-excel")
 				|| name.endsWith(".csv");
 	}
 
-	private MuPDFCore openConvertedDocument(Uri uri, ContentResolver resolver) throws IOException {
-		File htmlFile = File.createTempFile("clapdf-converted-", ".html", getCacheDir());
-		FileSeekableInputStream htmlStream = null;
+	private boolean isXlsxDocument(String mimetype, String filename) {
+		String type = mimetype == null ? "" : mimetype.toLowerCase(Locale.ROOT);
+		String name = filename == null ? "" : filename.toLowerCase(Locale.ROOT);
+		return type.equals("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+				|| name.endsWith(".xlsx");
+	}
+
+	private boolean isPlainTextDocument(String mimetype, String filename) {
+		String type = mimetype == null ? "" : mimetype.toLowerCase(Locale.ROOT);
+		String name = filename == null ? "" : filename.toLowerCase(Locale.ROOT);
+		return type.equals("text/plain") || name.endsWith(".txt");
+	}
+
+	private boolean isHtmlDocument(String mimetype, String filename) {
+		String type = mimetype == null ? "" : mimetype.toLowerCase(Locale.ROOT);
+		String name = filename == null ? "" : filename.toLowerCase(Locale.ROOT);
+		return type.equals("text/html") || name.endsWith(".html") || name.endsWith(".htm");
+	}
+
+	private boolean isEpubDocument(String mimetype, String filename) {
+		String type = mimetype == null ? "" : mimetype.toLowerCase(Locale.ROOT);
+		String name = filename == null ? "" : filename.toLowerCase(Locale.ROOT);
+		return type.equals("application/epub+zip") || name.endsWith(".epub");
+	}
+
+	private boolean isFictionBookDocument(String mimetype, String filename) {
+		String type = mimetype == null ? "" : mimetype.toLowerCase(Locale.ROOT);
+		String name = filename == null ? "" : filename.toLowerCase(Locale.ROOT);
+		return type.equals("application/x-fictionbook") || name.endsWith(".fb2");
+	}
+
+	private MuPDFCore openConvertedDocument(Uri uri, ContentResolver resolver,
+			ConvertedFormat format) throws IOException {
+		String extension = format == ConvertedFormat.EPUB ? ".epub"
+				: format == ConvertedFormat.FICTIONBOOK ? ".fb2" : ".html";
+		File convertedFile = File.createTempFile("clapdf-converted-", extension, getCacheDir());
+		FileSeekableInputStream convertedStream = null;
 		boolean opened = false;
 		try {
 			try (InputStream input = resolver.openInputStream(uri);
-				 OutputStream output = new FileOutputStream(htmlFile)) {
+				 OutputStream output = new FileOutputStream(convertedFile)) {
 				if (input == null)
 					throw new IOException("Unable to open document input stream");
-				TextDocumentConverter.convertCsv(input, output);
+				switch (format) {
+				case CSV:
+					TextDocumentConverter.convertCsv(input, output, getReaderCss());
+					break;
+				case TEXT:
+					TextDocumentConverter.convertText(input, output, getReaderCss());
+					break;
+				case HTML:
+					TextDocumentConverter.convertHtml(input, output, getReaderCss());
+					break;
+				case EPUB:
+					EpubStyler.rewrite(this, input, output, mAppearance);
+					break;
+				case FICTIONBOOK:
+					TextDocumentConverter.injectFictionBookCss(input, output, getReaderCss());
+					break;
+				case XLSX:
+					SpreadsheetDocumentConverter.convertXlsx(
+							this, input, output, getReaderCss());
+					break;
+				}
 			}
 
-			htmlStream = new FileSeekableInputStream(htmlFile);
-			MuPDFCore convertedCore = openStream(htmlStream, "text/html");
+			convertedStream = new FileSeekableInputStream(convertedFile);
+			String magic = format == ConvertedFormat.EPUB ? "application/epub+zip"
+					: format == ConvertedFormat.FICTIONBOOK ? "application/x-fictionbook" : "text/html";
+			MuPDFCore convertedCore = openStream(convertedStream, magic);
 			if (convertedCore == null)
 				throw new IOException("Unable to open converted document");
 
-			convertedDocumentFile = htmlFile;
-			convertedDocumentStream = htmlStream;
+			convertedDocumentFile = convertedFile;
+			convertedDocumentStream = convertedStream;
 			opened = true;
 			return convertedCore;
 		} finally {
 			if (!opened) {
-				if (htmlStream != null) {
+				if (convertedStream != null) {
 					try {
-						htmlStream.close();
+						convertedStream.close();
 					} catch (IOException e) {
 						Log.e(APP, "Unable to close converted document stream", e);
 					}
 				}
-				if (!htmlFile.delete())
-					Log.w(APP, "Unable to delete temporary converted document " + htmlFile);
+				if (!convertedFile.delete())
+					Log.w(APP, "Unable to delete temporary converted document " + convertedFile);
 			}
 		}
+	}
+
+	private boolean isSpreadsheetDocument(String mimetype, String filename) {
+		String type = mimetype == null ? "" : mimetype.toLowerCase(Locale.ROOT);
+		String name = filename == null ? "" : filename.toLowerCase(Locale.ROOT);
+		return isCsvDocument(type, name)
+				|| type.equals("application/vnd.ms-excel")
+				|| name.endsWith(".xlsx") || name.endsWith(".xls");
+	}
+
+	private String getReaderCss() throws IOException {
+		String fontUrl = null;
+		String fontFile = mAppearance.fontFile();
+		if (fontFile != null) {
+			File fontDirectory = new File(getCacheDir(), "reader-fonts");
+			if (!fontDirectory.isDirectory() && !fontDirectory.mkdirs())
+				throw new IOException("Unable to create reader font directory");
+			File cachedFont = new File(fontDirectory, fontFile);
+			if (!cachedFont.isFile() || cachedFont.length() == 0) {
+				try (InputStream input = getAssets().open("fonts/" + fontFile);
+					 OutputStream output = new FileOutputStream(cachedFont)) {
+					copyStream(input, output);
+				}
+			}
+			fontUrl = cachedFont.toURI().toASCIIString();
+		}
+		return mAppearance.css(fontUrl);
+	}
+
+	private void copyStream(InputStream input, OutputStream output) throws IOException {
+		byte[] buffer = new byte[8192];
+		int count;
+		while ((count = input.read(buffer)) != -1)
+			output.write(buffer, 0, count);
 	}
 
 	private void showCannotOpenDialog(String reason) {
@@ -426,6 +548,11 @@ public class DocumentActivity extends Activity
 				}
 				mSourceUri = uri;
 				mSourceMimeType = mimetype;
+				mSourceSize = size;
+				mSpreadsheetDocument = isSpreadsheetDocument(mimetype, mDocTitle);
+				mAppearance = ReaderAppearance.fromPreferences(
+						getPreferences(Context.MODE_PRIVATE), mDocKey);
+				mLayoutEM = mAppearance.textSize;
 
 				try {
 					core = openCore(uri, size, mimetype);
@@ -516,6 +643,13 @@ public class DocumentActivity extends Activity
 	public void createUI(Bundle savedInstanceState) {
 		if (core == null)
 			return;
+		mLayoutEM = mAppearance.textSize;
+		if (mSpreadsheetDocument) {
+			mLayoutW = SPREADSHEET_LAYOUT_WIDTH;
+			mLayoutH = SPREADSHEET_LAYOUT_HEIGHT;
+			if (core.isReflowable())
+				core.layout(0, mLayoutW, mLayoutH, mLayoutEM);
+		}
 
 		// Now create the UI.
 		// First create the document view
@@ -549,8 +683,10 @@ public class DocumentActivity extends Activity
 			@Override
 			public void onSizeChanged(int w, int h, int oldw, int oldh) {
 				if (core.isReflowable()) {
-					mLayoutW = w * 72 / mDisplayDPI;
-					mLayoutH = h * 72 / mDisplayDPI;
+					if (!mSpreadsheetDocument) {
+						mLayoutW = w * 72 / mDisplayDPI;
+						mLayoutH = h * 72 / mDisplayDPI;
+					}
 					relayoutDocument();
 				} else {
 					refresh();
@@ -577,17 +713,7 @@ public class DocumentActivity extends Activity
 			}
 		});
 
-		mSearchTask = new SearchTask(this, core) {
-			@Override
-			protected void onTextFound(SearchTaskResult result) {
-				SearchTaskResult.set(result);
-				// Ask the ReaderView to move to the resulting page
-				mDocView.setDisplayedViewIndex(result.pageNumber);
-				// Make the ReaderView act on the change to SearchTaskResult
-				// via overridden onChildSetup method.
-				mDocView.resetupChildren();
-			}
-		};
+		mSearchTask = createSearchTask();
 
 		// Make the buttons overlay, and store all its
 		// controls in variables
@@ -715,14 +841,15 @@ public class DocumentActivity extends Activity
 			}
 		});
 
-		if (core.isReflowable()) {
-			mLayoutButton.setVisibility(View.VISIBLE);
-			mLayoutButton.setOnClickListener(new View.OnClickListener() {
-				public void onClick(View v) {
-					showLayoutDialog();
-				}
-			});
-		}
+		mLayoutButton.setVisibility(View.VISIBLE);
+		mLayoutButton.setContentDescription(getString(R.string.reader_appearance));
+		if (!core.isReflowable())
+			((ImageButton)mLayoutButton).setImageResource(R.drawable.ic_invert_colors_white_24dp);
+		mLayoutButton.setOnClickListener(new View.OnClickListener() {
+			public void onClick(View v) {
+				showLayoutDialog();
+			}
+		});
 
 		if (core.hasOutline()) {
 			mOutlineButton.setOnClickListener(new View.OnClickListener() {
@@ -751,9 +878,12 @@ public class DocumentActivity extends Activity
 
 		// Reenstate last state if it was recorded
 		SharedPreferences prefs = getPreferences(Context.MODE_PRIVATE);
-		setDarkMode(prefs.getBoolean("darkMode" + mDocKey, false));
+		applyReaderTheme(mAppearance.pageTheme);
+		applyScreenBrightness();
+		setNightLightEnabled(mAppearance.nightLight);
 		String savedScrollMode = prefs.getString("scrollMode" + mDocKey,
-				ReaderView.ScrollMode.Horizontal.name());
+				(mSpreadsheetDocument ? ReaderView.ScrollMode.Continuous
+						: ReaderView.ScrollMode.Horizontal).name());
 		ReaderView.ScrollMode scrollMode;
 		if ("Vertical".equals(savedScrollMode) || "VerticalContinuous".equals(savedScrollMode))
 			scrollMode = ReaderView.ScrollMode.Vertical;
@@ -794,11 +924,18 @@ public class DocumentActivity extends Activity
 			});
 
 		// Stick the document view and the buttons overlay into a parent view
-		RelativeLayout layout = new RelativeLayout(this);
-		layout.setBackgroundColor(Color.DKGRAY);
-		layout.addView(mDocView);
-		layout.addView(mButtonsView);
-		setContentView(layout);
+		mRootLayout = new RelativeLayout(this);
+		mRootLayout.setBackgroundColor(getReaderThemeBackground());
+		mNightLightOverlay = new View(this);
+		mNightLightOverlay.setBackgroundColor(Color.argb(0x33, 0xFF, 0x98, 0x00));
+		mNightLightOverlay.setClickable(false);
+		mNightLightOverlay.setFocusable(false);
+		mNightLightOverlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+		mNightLightOverlay.setVisibility(mAppearance.nightLight ? View.VISIBLE : View.GONE);
+		mRootLayout.addView(mDocView);
+		mRootLayout.addView(mNightLightOverlay);
+		mRootLayout.addView(mButtonsView);
+		setContentView(mRootLayout);
 	}
 
 	@Override
@@ -897,17 +1034,147 @@ public class DocumentActivity extends Activity
 	}
 
 	private void setDarkMode(boolean enabled) {
-		mDarkMode = enabled;
-		mDarkModeButton.setContentDescription(getString(enabled ? R.string.disable_dark_mode : R.string.enable_dark_mode));
-		((PageAdapter)mDocView.getAdapter()).setDarkMode(enabled);
-		mDocView.applyToChildren(new ReaderView.ViewMapper() {
-			@Override
-			public void applyToView(View view) {
-				((PageView)view).setDarkMode(enabled);
+		applyReaderTheme(enabled ? ReaderAppearance.THEME_NIGHT : ReaderAppearance.THEME_DAY);
+	}
+
+	private void applyReaderTheme(int pageTheme) {
+		mAppearance.pageTheme = pageTheme;
+		mDarkMode = pageTheme == ReaderAppearance.THEME_NIGHT;
+		if (mDarkModeButton != null)
+			mDarkModeButton.setContentDescription(getString(
+					mDarkMode ? R.string.disable_dark_mode : R.string.enable_dark_mode));
+		if (mDocView != null && mDocView.getAdapter() != null) {
+			((PageAdapter)mDocView.getAdapter()).setPageTheme(pageTheme);
+			mDocView.applyToChildren(new ReaderView.ViewMapper() {
+				@Override
+				public void applyToView(View view) {
+					((PageView)view).setPageTheme(pageTheme);
+				}
+			});
+		}
+		if (mRootLayout != null)
+			mRootLayout.setBackgroundColor(getReaderThemeBackground());
+		saveReaderAppearance();
+	}
+
+	private int getReaderThemeBackground() {
+		switch (mAppearance.pageTheme) {
+		case ReaderAppearance.THEME_SEPIA:
+			return Color.rgb(0xF4, 0xEC, 0xD8);
+		case ReaderAppearance.THEME_NIGHT:
+			return Color.rgb(0x1C, 0x1C, 0x1E);
+		default:
+			return Color.WHITE;
+		}
+	}
+
+	private void setScreenBrightness(int brightness) {
+		mAppearance.brightness = brightness;
+		applyScreenBrightness();
+		saveReaderAppearance();
+	}
+
+	private void applyScreenBrightness() {
+		WindowManager.LayoutParams attributes = getWindow().getAttributes();
+		attributes.screenBrightness = mAppearance.brightness < 0
+				? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+				: mAppearance.brightness / 100.0f;
+		getWindow().setAttributes(attributes);
+	}
+
+	private void setNightLightEnabled(boolean enabled) {
+		mAppearance.nightLight = enabled;
+		if (mNightLightOverlay != null)
+			mNightLightOverlay.setVisibility(enabled ? View.VISIBLE : View.GONE);
+		saveReaderAppearance();
+	}
+
+	private void saveReaderAppearance() {
+		if (mDocKey != null)
+			mAppearance.save(getPreferences(Context.MODE_PRIVATE), mDocKey);
+	}
+
+	private boolean reloadDocumentForAppearance() {
+		if (!core.isReflowable())
+			return false;
+
+		int oldPageCount = core.countPages();
+		int oldPage = mDocView.getDisplayedViewIndex();
+		float readingProgress = oldPageCount <= 1 ? 0
+				: oldPage / (float)(oldPageCount - 1);
+		PageAdapter oldAdapter = (PageAdapter)mDocView.getAdapter();
+		MuPDFCore oldCore = core;
+		FileSeekableInputStream oldStream = convertedDocumentStream;
+		File oldFile = convertedDocumentFile;
+		if (mSearchTask != null)
+			mSearchTask.stop();
+
+		mDocView.refresh();
+		convertedDocumentStream = null;
+		convertedDocumentFile = null;
+		core = null;
+		try {
+			MuPDFCore replacement = openCore(mSourceUri, mSourceSize, mSourceMimeType);
+			if (replacement == null || replacement.needsPassword())
+				throw new IOException("Unable to reopen document with the selected appearance");
+
+			core = replacement;
+			PageAdapter replacementAdapter = new PageAdapter(this, replacement);
+			replacementAdapter.setPageTheme(mAppearance.pageTheme);
+			mDocView.setAdapter(replacementAdapter);
+			if (replacement.isReflowable())
+				replacement.layout(0, mLayoutW, mLayoutH, mLayoutEM);
+			mDocView.refresh();
+			int page = Math.round(readingProgress * Math.max(0, replacement.countPages() - 1));
+			mDocView.setDisplayedViewIndex(page);
+			mPageSlider.setMax(Math.max(0, (replacement.countPages() - 1) * mPageSliderRes));
+			mPageSlider.setProgress(page * mPageSliderRes);
+			SearchTaskResult.set(null);
+			mSearchTask = createSearchTask();
+			if (oldCore != null)
+				oldCore.onDestroy();
+			closeConvertedDocument(oldStream, oldFile);
+			mFlatOutline = null;
+			updatePageNumView(page);
+			return true;
+		} catch (Exception e) {
+			Log.e(APP, "Unable to apply reader appearance", e);
+			if (core != null && core != oldCore)
+				core.onDestroy();
+			closeConvertedDocument(convertedDocumentStream, convertedDocumentFile);
+			core = oldCore;
+			convertedDocumentStream = oldStream;
+			convertedDocumentFile = oldFile;
+			mDocView.setAdapter(oldAdapter);
+			mDocView.refresh();
+			mDocView.setDisplayedViewIndex(oldPage);
+			mSearchTask = createSearchTask();
+			Toast.makeText(this, "Unable to update document appearance", Toast.LENGTH_SHORT).show();
+			return false;
+		}
+	}
+
+	private void closeConvertedDocument(FileSeekableInputStream stream, File file) {
+		if (stream != null) {
+			try {
+				stream.close();
+			} catch (IOException e) {
+				Log.e(APP, "Unable to close converted document stream", e);
 			}
-		});
-		SharedPreferences prefs = getPreferences(Context.MODE_PRIVATE);
-		prefs.edit().putBoolean("darkMode" + mDocKey, enabled).apply();
+		}
+		if (file != null && !file.delete())
+			Log.w(APP, "Unable to delete temporary converted document " + file);
+	}
+
+	private SearchTask createSearchTask() {
+		return new SearchTask(this, core) {
+			@Override
+			protected void onTextFound(SearchTaskResult result) {
+				SearchTaskResult.set(result);
+				mDocView.setDisplayedViewIndex(result.pageNumber);
+				mDocView.resetupChildren();
+			}
+		};
 	}
 
 	private void showScrollModeDialog() {
@@ -945,27 +1212,353 @@ public class DocumentActivity extends Activity
 	}
 
 	private void showLayoutDialog() {
-		final int minLayoutSize = 8;
-		final int maxLayoutSize = 24;
-		String[] sizes = new String[maxLayoutSize - minLayoutSize + 1];
-		for (int i = 0; i < sizes.length; i++)
-			sizes[i] = (minLayoutSize + i) + "pt";
+		final BottomSheetDialog dialog = new BottomSheetDialog(this);
+		LinearLayout content = new LinearLayout(this);
+		content.setOrientation(LinearLayout.VERTICAL);
+		content.setPadding(dp(20), dp(12), dp(20), dp(24));
+		content.setBackgroundColor(ContextCompat.getColor(this, R.color.reader_surface));
 
-		new AlertDialog.Builder(this)
-				.setTitle(R.string.layout)
-				.setSingleChoiceItems(sizes, mLayoutEM - minLayoutSize,
-						new DialogInterface.OnClickListener() {
-							@Override
-							public void onClick(DialogInterface dialog, int which) {
-								int layoutSize = minLayoutSize + which;
-								if (mLayoutEM != layoutSize) {
-									mLayoutEM = layoutSize;
-									relayoutDocument();
-								}
-								dialog.dismiss();
-							}
-						})
-				.show();
+		View handle = new View(this);
+		GradientDrawable handleShape = new GradientDrawable();
+		handleShape.setColor(ContextCompat.getColor(this, R.color.reader_sheet_handle));
+		handleShape.setCornerRadius(dp(2));
+		handle.setBackground(handleShape);
+		LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(dp(36), dp(4));
+		handleParams.gravity = Gravity.CENTER_HORIZONTAL;
+		handleParams.bottomMargin = dp(12);
+		content.addView(handle, handleParams);
+
+		TextView title = new TextView(this);
+		title.setText(R.string.reader_appearance);
+		title.setTextColor(ContextCompat.getColor(this, R.color.reader_on_surface));
+		title.setTextSize(20);
+		title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+		content.addView(title);
+
+		ScrollView scroll = new ScrollView(this);
+		LinearLayout controls = new LinearLayout(this);
+		controls.setOrientation(LinearLayout.VERTICAL);
+		scroll.addView(controls, new ScrollView.LayoutParams(
+				ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+		content.addView(scroll, new LinearLayout.LayoutParams(
+				ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+		if (core.isReflowable()) {
+		addSectionTitle(controls, R.string.reader_font);
+		int[] fontLabels = {R.string.reader_original, R.string.reader_sans_serif,
+				R.string.reader_literata, R.string.reader_merriweather,
+				R.string.reader_goudy, R.string.reader_vollkorn};
+		String[] fonts = new String[fontLabels.length];
+		for (int i = 0; i < fontLabels.length; i++)
+			fonts[i] = getString(fontLabels[i]);
+		addChoiceGroup(controls, fonts, mAppearance.font, true,
+				new ChoiceListener() {
+					@Override
+					public void onSelected(int index) {
+						if (mAppearance.font != index) {
+							mAppearance.font = index;
+							saveReaderAppearance();
+							reloadDocumentForAppearance();
+						}
+					}
+				});
+
+		addSectionTitle(controls, R.string.reader_text_size);
+		LinearLayout sizeControls = new LinearLayout(this);
+		sizeControls.setGravity(Gravity.CENTER_VERTICAL);
+		Button decrease = new Button(this);
+		decrease.setText("A−");
+		Button increase = new Button(this);
+		increase.setText("A+");
+		final TextView sizeLabel = new TextView(this);
+		sizeLabel.setTextColor(ContextCompat.getColor(this, R.color.reader_on_surface));
+		sizeLabel.setGravity(Gravity.CENTER);
+		final SeekBar sizeSeek = new SeekBar(this);
+		sizeSeek.setMax(16);
+		sizeSeek.setProgress(mAppearance.textSize - 8);
+		sizeLabel.setText(mAppearance.textSize + " pt");
+		sizeControls.addView(decrease, new LinearLayout.LayoutParams(dp(56), dp(48)));
+		sizeControls.addView(sizeSeek, new LinearLayout.LayoutParams(0, dp(48), 1));
+		sizeControls.addView(increase, new LinearLayout.LayoutParams(dp(56), dp(48)));
+		controls.addView(sizeControls);
+		controls.addView(sizeLabel);
+		sizeSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+			@Override
+			public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+				mAppearance.textSize = progress + 8;
+				mLayoutEM = mAppearance.textSize;
+				sizeLabel.setText(mAppearance.textSize + " pt");
+			}
+
+			@Override
+			public void onStartTrackingTouch(SeekBar seekBar) {
+			}
+
+			@Override
+			public void onStopTrackingTouch(SeekBar seekBar) {
+				saveReaderAppearance();
+				relayoutDocument();
+			}
+		});
+		decrease.setOnClickListener(new View.OnClickListener() {
+			@Override
+			public void onClick(View view) {
+				sizeSeek.setProgress(Math.max(0, sizeSeek.getProgress() - 1));
+				saveReaderAppearance();
+				relayoutDocument();
+			}
+		});
+		increase.setOnClickListener(new View.OnClickListener() {
+			@Override
+			public void onClick(View view) {
+				sizeSeek.setProgress(Math.min(sizeSeek.getMax(), sizeSeek.getProgress() + 1));
+				saveReaderAppearance();
+				relayoutDocument();
+			}
+		});
+
+		addSectionTitle(controls, R.string.reader_line_spacing);
+		addChoiceGroup(controls, new String[] {getString(R.string.reader_compact),
+				getString(R.string.reader_normal), getString(R.string.reader_wide),
+				getString(R.string.reader_very_wide)}, mAppearance.lineSpacing, false,
+				new ChoiceListener() {
+					@Override
+					public void onSelected(int index) {
+						if (mAppearance.lineSpacing != index) {
+							mAppearance.lineSpacing = index;
+							saveReaderAppearance();
+							reloadDocumentForAppearance();
+						}
+					}
+				});
+
+		addSectionTitle(controls, R.string.reader_margins);
+		addChoiceGroup(controls, new String[] {getString(R.string.reader_narrow_margins),
+				getString(R.string.reader_medium_margins), getString(R.string.reader_wide_margins)},
+				mAppearance.margin, false, new ChoiceListener() {
+					@Override
+					public void onSelected(int index) {
+						if (mAppearance.margin != index) {
+							mAppearance.margin = index;
+							saveReaderAppearance();
+							reloadDocumentForAppearance();
+						}
+					}
+				});
+
+		addSectionTitle(controls, R.string.reader_alignment);
+		addChoiceGroup(controls, new String[] {getString(R.string.reader_original),
+				getString(R.string.reader_justify), getString(R.string.reader_left)},
+				mAppearance.alignment, false, new ChoiceListener() {
+					@Override
+					public void onSelected(int index) {
+						if (mAppearance.alignment != index) {
+							mAppearance.alignment = index;
+							saveReaderAppearance();
+							reloadDocumentForAppearance();
+						}
+					}
+				});
+		}
+
+		addSectionTitle(controls, R.string.reader_color_theme);
+		addThemeChoices(controls);
+
+		addSectionTitle(controls, R.string.reader_brightness);
+		final Switch systemBrightness = new Switch(this);
+		systemBrightness.setText(R.string.reader_system_brightness);
+		systemBrightness.setTextColor(ContextCompat.getColor(this, R.color.reader_on_surface));
+		systemBrightness.setChecked(mAppearance.brightness < 0);
+		controls.addView(systemBrightness);
+		final SeekBar brightnessSeek = new SeekBar(this);
+		brightnessSeek.setMax(100);
+		brightnessSeek.setProgress(mAppearance.brightness < 0 ? 100 : mAppearance.brightness);
+		brightnessSeek.setEnabled(mAppearance.brightness >= 0);
+		controls.addView(brightnessSeek, new LinearLayout.LayoutParams(
+				ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+		systemBrightness.setOnCheckedChangeListener((button, checked) -> {
+			brightnessSeek.setEnabled(!checked);
+			setScreenBrightness(checked ? -1 : brightnessSeek.getProgress());
+		});
+		brightnessSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+			@Override
+			public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+				if (fromUser && systemBrightness.isChecked())
+					systemBrightness.setChecked(false);
+				if (fromUser)
+					setScreenBrightness(progress);
+			}
+
+			@Override
+			public void onStartTrackingTouch(SeekBar seekBar) {
+			}
+
+			@Override
+			public void onStopTrackingTouch(SeekBar seekBar) {
+			}
+		});
+
+		Switch nightLight = new Switch(this);
+		nightLight.setText(R.string.reader_night_light);
+		nightLight.setTextColor(ContextCompat.getColor(this, R.color.reader_on_surface));
+		nightLight.setChecked(mAppearance.nightLight);
+		controls.addView(nightLight);
+		nightLight.setOnCheckedChangeListener((button, checked) -> setNightLightEnabled(checked));
+
+		dialog.setContentView(content);
+		dialog.setOnShowListener(ignored -> {
+			Window window = dialog.getWindow();
+			if (window != null)
+				window.setDimAmount(0.15f);
+			FrameLayout sheet = dialog.findViewById(
+					com.google.android.material.R.id.design_bottom_sheet);
+			if (sheet != null) {
+				GradientDrawable background = new GradientDrawable();
+				background.setColor(ContextCompat.getColor(this, R.color.reader_surface));
+				float radius = dp(28);
+				background.setCornerRadii(new float[] {radius, radius, radius, radius, 0, 0, 0, 0});
+				sheet.setBackground(background);
+				ViewGroup.LayoutParams params = sheet.getLayoutParams();
+				params.height = Math.min(getResources().getDisplayMetrics().heightPixels * 85 / 100,
+						getResources().getDisplayMetrics().heightPixels);
+				sheet.setLayoutParams(params);
+			}
+			BottomSheetBehavior<FrameLayout> behavior = dialog.getBehavior();
+			behavior.setSkipCollapsed(true);
+			behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
+		});
+		dialog.show();
+	}
+
+	private interface ChoiceListener {
+		void onSelected(int index);
+	}
+
+	private int dp(int value) {
+		return Math.round(value * getResources().getDisplayMetrics().density);
+	}
+
+	private void addSectionTitle(LinearLayout parent, int titleRes) {
+		TextView title = new TextView(this);
+		title.setText(titleRes);
+		title.setTextColor(ContextCompat.getColor(this, R.color.reader_on_surface));
+		title.setTextSize(14);
+		title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+		LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+				ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+		params.topMargin = dp(18);
+		params.bottomMargin = dp(6);
+		parent.addView(title, params);
+	}
+
+	private void addChoiceGroup(LinearLayout parent, String[] labels, int selected,
+			boolean horizontalScroll, final ChoiceListener listener) {
+		LinearLayout row = new LinearLayout(this);
+		row.setOrientation(LinearLayout.HORIZONTAL);
+		if (horizontalScroll) {
+			HorizontalScrollView scroll = new HorizontalScrollView(this);
+			scroll.setHorizontalScrollBarEnabled(false);
+			scroll.addView(row);
+			parent.addView(scroll);
+		} else {
+			parent.addView(row);
+		}
+
+		final TextView[] buttons = new TextView[labels.length];
+		final int[] currentSelection = {selected};
+		for (int i = 0; i < labels.length; i++) {
+			final int index = i;
+			TextView choice = new TextView(this);
+			choice.setText(labels[i]);
+			choice.setGravity(Gravity.CENTER);
+			choice.setTextSize(13);
+			choice.setMinHeight(dp(48));
+			choice.setPadding(dp(12), dp(8), dp(12), dp(8));
+			choice.setSingleLine(true);
+			choice.setTextColor(ContextCompat.getColor(this, i == selected
+					? R.color.reader_on_primary : R.color.reader_on_surface));
+			LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+					ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+			params.rightMargin = dp(8);
+			row.addView(choice, params);
+			buttons[i] = choice;
+			choice.setBackground(createChoiceBackground(i == selected));
+			choice.setOnClickListener(view -> {
+				currentSelection[0] = index;
+				for (int j = 0; j < buttons.length; j++) {
+					buttons[j].setBackground(createChoiceBackground(j == currentSelection[0]));
+					buttons[j].setTextColor(ContextCompat.getColor(this, j == currentSelection[0]
+							? R.color.reader_on_primary : R.color.reader_on_surface));
+				}
+				listener.onSelected(index);
+			});
+		}
+	}
+
+	private GradientDrawable createChoiceBackground(boolean selected) {
+		GradientDrawable background = new GradientDrawable();
+		background.setColor(ContextCompat.getColor(this,
+				selected ? R.color.reader_primary : R.color.reader_surface));
+		background.setCornerRadius(dp(12));
+		if (!selected)
+			background.setStroke(dp(1), ContextCompat.getColor(this, R.color.reader_separator));
+		return background;
+	}
+
+	private void addThemeChoices(LinearLayout parent) {
+		LinearLayout row = new LinearLayout(this);
+		row.setGravity(Gravity.CENTER_VERTICAL);
+		int[] themes = {ReaderAppearance.THEME_DAY, ReaderAppearance.THEME_SEPIA,
+				ReaderAppearance.THEME_NIGHT};
+		int[] colors = {Color.WHITE, Color.rgb(0xF4, 0xEC, 0xD8), Color.rgb(0x1C, 0x1C, 0x1E)};
+		int[] labels = {R.string.reader_day, R.string.reader_sepia, R.string.reader_night};
+		for (int i = 0; i < themes.length; i++) {
+			final int theme = themes[i];
+			LinearLayout option = new LinearLayout(this);
+			option.setOrientation(LinearLayout.VERTICAL);
+			option.setGravity(Gravity.CENTER);
+			option.setPadding(dp(12), dp(4), dp(12), dp(4));
+			View swatch = new View(this);
+			GradientDrawable circle = new GradientDrawable();
+			circle.setShape(GradientDrawable.OVAL);
+			circle.setColor(colors[i]);
+			circle.setStroke(dp(mAppearance.pageTheme == theme ? 3 : 1),
+					ContextCompat.getColor(this, mAppearance.pageTheme == theme
+							? R.color.reader_primary : R.color.reader_separator));
+			swatch.setBackground(circle);
+			option.addView(swatch, new LinearLayout.LayoutParams(dp(36), dp(36)));
+			TextView label = new TextView(this);
+			label.setText(labels[i]);
+			label.setTextColor(ContextCompat.getColor(this, R.color.reader_on_surface));
+			label.setTextSize(12);
+			option.addView(label);
+			option.setMinimumWidth(dp(72));
+			row.addView(option, new LinearLayout.LayoutParams(0,
+					ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+			option.setOnClickListener(view -> {
+				applyReaderTheme(theme);
+				addThemeChoicesRefresh(row);
+			});
+		}
+		parent.addView(row);
+	}
+
+	private void addThemeChoicesRefresh(LinearLayout row) {
+		int[] colors = {Color.WHITE, Color.rgb(0xF4, 0xEC, 0xD8), Color.rgb(0x1C, 0x1C, 0x1E)};
+		int index = 0;
+		for (int i = 0; i < row.getChildCount(); i++) {
+			LinearLayout option = (LinearLayout)row.getChildAt(i);
+			View swatch = option.getChildAt(0);
+			boolean selected = mAppearance.pageTheme == index;
+			GradientDrawable circle = new GradientDrawable();
+			circle.setShape(GradientDrawable.OVAL);
+			circle.setColor(colors[index]);
+			circle.setStroke(dp(selected ? 3 : 1),
+					ContextCompat.getColor(this,
+							selected ? R.color.reader_primary : R.color.reader_separator));
+			swatch.setBackground(circle);
+			index++;
+		}
 	}
 
 	private void showButtons() {

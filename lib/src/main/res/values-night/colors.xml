@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<color name="reader_primary">#FFD0BCFF</color>
+	<color name="reader_on_primary">#FF381E72</color>
+	<color name="reader_surface">#FF1C1C1E</color>
+	<color name="reader_on_surface">#FFE5E5EA</color>
+	<color name="reader_separator">#6638383A</color>
+	<color name="reader_sheet_handle">#99FFFFFF</color>
+</resources>
