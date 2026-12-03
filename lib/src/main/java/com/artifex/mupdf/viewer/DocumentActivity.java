@@ -6,6 +6,12 @@ import android.annotation.TargetApi;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.print.PageRange;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintDocumentInfo;
+import android.print.PrintManager;
+import android.print.pdf.PrintedPdfDocument;
 import android.content.ContentResolver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -18,6 +24,8 @@ import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Insets;
 import android.graphics.Rect;
 import android.graphics.drawable.ShapeDrawable;
@@ -25,6 +33,8 @@ import android.graphics.drawable.shapes.RectShape;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.ParcelFileDescriptor;
 import android.os.Handler;
 import android.provider.OpenableColumns;
 import android.text.Editable;
@@ -55,6 +65,9 @@ import android.widget.ViewAnimator;
 
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
+
+import com.artifex.mupdf.fitz.Cookie;
 
 import java.io.FileNotFoundException;
 import java.io.File;
@@ -79,6 +92,8 @@ public class DocumentActivity extends Activity
 	private MuPDFCore    core;
 	private File convertedDocumentFile;
 	private FileSeekableInputStream convertedDocumentStream;
+	private Uri mSourceUri;
+	private String mSourceMimeType;
 	private String       mDocTitle;
 	private String       mDocKey;
 	private ReaderView   mDocView;
@@ -91,6 +106,7 @@ public class DocumentActivity extends Activity
 	private TextView     mPageNumberView;
 	private ImageButton  mSearchButton;
 	private ImageButton  mOutlineButton;
+	private ImageButton  mShareButton;
 	private ImageButton  mDarkModeButton;
 		private ImageButton  mScrollModeButton;
 	private ViewAnimator mTopBarSwitcher;
@@ -229,9 +245,7 @@ public class DocumentActivity extends Activity
 		Log.i(APP, "Opening document " + uri);
 
 		if (isCsvDocument(mimetype, mDocTitle))
-			return openConvertedDocument(uri, cr, true);
-		if (isOdtDocument(mimetype, mDocTitle))
-			return openConvertedDocument(uri, cr, false);
+			return openConvertedDocument(uri, cr);
 
 		InputStream is = cr.openInputStream(uri);
 		byte[] buf = null;
@@ -282,16 +296,7 @@ public class DocumentActivity extends Activity
 				|| name.endsWith(".csv");
 	}
 
-	private boolean isOdtDocument(String mimetype, String filename) {
-		String type = mimetype == null ? "" : mimetype.toLowerCase(Locale.ROOT);
-		String name = filename == null ? "" : filename.toLowerCase(Locale.ROOT);
-		return type.equals("application/vnd.oasis.opendocument.text")
-				|| type.equals("application/x-vnd.oasis.opendocument.text")
-				|| name.endsWith(".odt");
-	}
-
-	private MuPDFCore openConvertedDocument(Uri uri, ContentResolver resolver, boolean csv)
-			throws IOException {
+	private MuPDFCore openConvertedDocument(Uri uri, ContentResolver resolver) throws IOException {
 		File htmlFile = File.createTempFile("clapdf-converted-", ".html", getCacheDir());
 		FileSeekableInputStream htmlStream = null;
 		boolean opened = false;
@@ -300,10 +305,7 @@ public class DocumentActivity extends Activity
 				 OutputStream output = new FileOutputStream(htmlFile)) {
 				if (input == null)
 					throw new IOException("Unable to open document input stream");
-				if (csv)
-					TextDocumentConverter.convertCsv(input, output);
-				else
-					TextDocumentConverter.convertOdt(input, output);
+				TextDocumentConverter.convertCsv(input, output);
 			}
 
 			htmlStream = new FileSeekableInputStream(htmlFile);
@@ -422,6 +424,8 @@ public class DocumentActivity extends Activity
 					mimetype = mDocTitle;
 					Log.i(APP, "  MAGIC (Filename) " + mimetype);
 				}
+				mSourceUri = uri;
+				mSourceMimeType = mimetype;
 
 				try {
 					core = openCore(uri, size, mimetype);
@@ -614,6 +618,16 @@ public class DocumentActivity extends Activity
 				updatePageNumView((progress+mPageSliderRes/2)/mPageSliderRes);
 			}
 		});
+
+		if (isPdfDocument(mSourceMimeType, mDocTitle) && mSourceUri != null) {
+			mShareButton.setVisibility(View.VISIBLE);
+			mShareButton.setOnClickListener(new View.OnClickListener() {
+				@Override
+				public void onClick(View v) {
+					showShareAndPrintActions();
+				}
+			});
+		}
 
 		// Activate the search-preparing button
 		mSearchButton.setOnClickListener(new View.OnClickListener() {
@@ -931,8 +945,8 @@ public class DocumentActivity extends Activity
 	}
 
 	private void showLayoutDialog() {
-		final int minLayoutSize = 6;
-		final int maxLayoutSize = 16;
+		final int minLayoutSize = 8;
+		final int maxLayoutSize = 24;
 		String[] sizes = new String[maxLayoutSize - minLayoutSize + 1];
 		for (int i = 0; i < sizes.length; i++)
 			sizes[i] = (minLayoutSize + i) + "pt";
@@ -1063,6 +1077,7 @@ public class DocumentActivity extends Activity
 		mPageNumberView = (TextView)mButtonsView.findViewById(R.id.pageNumber);
 		mSearchButton = (ImageButton)mButtonsView.findViewById(R.id.searchButton);
 		mOutlineButton = (ImageButton)mButtonsView.findViewById(R.id.outlineButton);
+		mShareButton = (ImageButton)mButtonsView.findViewById(R.id.shareButton);
 		mTopBarSwitcher = (ViewAnimator)mButtonsView.findViewById(R.id.switcher);
 		mTopBar = (LinearLayout)mButtonsView.findViewById(R.id.topBar);
 		mActionBar = (LinearLayout)mButtonsView.findViewById(R.id.actionBar);
@@ -1082,6 +1097,189 @@ public class DocumentActivity extends Activity
 		mTopBar.setVisibility(View.VISIBLE);
 		mSearchBar.setVisibility(View.GONE);
 		mBottomBar.setVisibility(View.INVISIBLE);
+	}
+
+	private boolean isPdfDocument(String mimeType, String filename) {
+		String type = mimeType == null ? "" : mimeType.toLowerCase(Locale.ROOT);
+		String name = filename == null ? "" : filename.toLowerCase(Locale.ROOT);
+		return "application/pdf".equals(type) || name.endsWith(".pdf");
+	}
+
+	private void showShareAndPrintActions() {
+		String[] actions = {getString(R.string.share_document), getString(R.string.print_document)};
+		new AlertDialog.Builder(this)
+				.setItems(actions, new DialogInterface.OnClickListener() {
+					@Override
+					public void onClick(DialogInterface dialog, int which) {
+						if (which == 0)
+							sharePdf();
+						else
+							printPdf();
+					}
+				})
+				.show();
+	}
+
+	private Uri getShareableSourceUri() throws IOException {
+		if (mSourceUri == null)
+			throw new IOException("No source URI for document");
+		if ("content".equals(mSourceUri.getScheme()))
+			return mSourceUri;
+		if (!"file".equals(mSourceUri.getScheme()))
+			throw new IOException("Unsupported source URI scheme");
+
+		File sharedDirectory = new File(getCacheDir(), "shared");
+		if (!sharedDirectory.isDirectory() && !sharedDirectory.mkdirs())
+			throw new IOException("Unable to create temporary share directory");
+		File sharedFile = File.createTempFile("document-", ".pdf", sharedDirectory);
+		boolean copied = false;
+		try (InputStream input = getContentResolver().openInputStream(mSourceUri);
+			 OutputStream output = new FileOutputStream(sharedFile)) {
+			if (input == null)
+				throw new IOException("Unable to open source PDF");
+			byte[] buffer = new byte[8192];
+			int count;
+			while ((count = input.read(buffer)) != -1)
+				output.write(buffer, 0, count);
+			copied = true;
+		} finally {
+			if (!copied && !sharedFile.delete())
+				Log.w(APP, "Unable to remove incomplete shared document " + sharedFile);
+		}
+		return FileProvider.getUriForFile(this, getPackageName() + ".provider", sharedFile);
+	}
+
+	private void sharePdf() {
+		try {
+			Uri uri = getShareableSourceUri();
+			Intent sendIntent = new Intent(Intent.ACTION_SEND);
+			sendIntent.setType("application/pdf");
+			sendIntent.putExtra(Intent.EXTRA_STREAM, uri);
+			sendIntent.setClipData(android.content.ClipData.newUri(
+					getContentResolver(), mDocTitle, uri));
+			sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+			startActivity(Intent.createChooser(sendIntent, getString(R.string.share_document)));
+		} catch (IOException | IllegalArgumentException | SecurityException e) {
+			Log.e(APP, "Unable to share PDF", e);
+			Toast.makeText(this, R.string.share_not_available, Toast.LENGTH_SHORT).show();
+		}
+	}
+
+	private void printPdf() {
+		PrintManager printManager = (PrintManager)getSystemService(Context.PRINT_SERVICE);
+		if (printManager == null) {
+			Toast.makeText(this, R.string.print_failed, Toast.LENGTH_SHORT).show();
+			return;
+		}
+		final int pageCount = core.countPages();
+		final String title = mDocTitle == null ? getString(R.string.print_document) : mDocTitle;
+		printManager.print(title, new PrintDocumentAdapter() {
+			private PrintAttributes printAttributes;
+
+			@Override
+			public void onLayout(PrintAttributes oldAttributes, PrintAttributes newAttributes,
+					CancellationSignal cancellationSignal, LayoutResultCallback callback,
+					Bundle extras) {
+				if (cancellationSignal.isCanceled()) {
+					callback.onLayoutCancelled();
+					return;
+				}
+				printAttributes = newAttributes;
+				PrintDocumentInfo info = new PrintDocumentInfo.Builder(title)
+						.setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+						.setPageCount(pageCount)
+						.build();
+				callback.onLayoutFinished(info, true);
+			}
+
+			@Override
+			public void onWrite(PageRange[] pages, ParcelFileDescriptor destination,
+					CancellationSignal cancellationSignal, WriteResultCallback callback) {
+				if (core == null || printAttributes == null) {
+					callback.onWriteFailed(getString(R.string.print_failed));
+					return;
+				}
+
+				PrintedPdfDocument pdf = new PrintedPdfDocument(
+						DocumentActivity.this, printAttributes);
+				ArrayList<Integer> writtenPages = new ArrayList<Integer>();
+				try {
+					for (int pageIndex = 0; pageIndex < pageCount; pageIndex++) {
+						if (cancellationSignal.isCanceled()) {
+							callback.onWriteCancelled();
+							return;
+						}
+						if (!isPageRequested(pages, pageIndex))
+							continue;
+
+						android.graphics.pdf.PdfDocument.Page outputPage =
+								pdf.startPage(pageIndex + 1);
+						android.graphics.Rect content = outputPage.getInfo().getContentRect();
+						com.artifex.mupdf.fitz.Point pageSize = core.getPageSize(pageIndex);
+						float scale = Math.min(content.width() / pageSize.x,
+								content.height() / pageSize.y);
+						int bitmapWidth = Math.max(1, Math.round(pageSize.x * scale));
+						int bitmapHeight = Math.max(1, Math.round(pageSize.y * scale));
+						Bitmap bitmap = Bitmap.createBitmap(bitmapWidth, bitmapHeight,
+								Bitmap.Config.ARGB_8888);
+						Cookie cookie = new Cookie();
+						try {
+							core.drawPage(bitmap, pageIndex, bitmap.getWidth(), bitmap.getHeight(),
+									0, 0, bitmap.getWidth(), bitmap.getHeight(), cookie);
+							Canvas canvas = outputPage.getCanvas();
+							int left = content.left + (content.width() - bitmapWidth) / 2;
+							int top = content.top + (content.height() - bitmapHeight) / 2;
+							android.graphics.Rect destination = new android.graphics.Rect(
+									left, top, left + bitmapWidth, top + bitmapHeight);
+							canvas.drawBitmap(bitmap, null, destination, null);
+							writtenPages.add(pageIndex);
+						} finally {
+							cookie.destroy();
+							bitmap.recycle();
+						}
+						pdf.finishPage(outputPage);
+					}
+					try (OutputStream output = new FileOutputStream(destination.getFileDescriptor())) {
+						pdf.writeTo(output);
+					}
+					callback.onWriteFinished(toPageRanges(writtenPages));
+				} catch (Exception e) {
+					Log.e(APP, "Unable to render PDF for printing", e);
+					callback.onWriteFailed(getString(R.string.print_failed));
+				} finally {
+					pdf.close();
+				}
+			}
+		}, null);
+	}
+
+	private boolean isPageRequested(PageRange[] ranges, int pageIndex) {
+		if (ranges == null)
+			return false;
+		for (PageRange range : ranges)
+			if (pageIndex >= range.getStart() && pageIndex <= range.getEnd())
+				return true;
+		return false;
+	}
+
+	private PageRange[] toPageRanges(ArrayList<Integer> pages) {
+		if (pages.isEmpty())
+			return new PageRange[0];
+		ArrayList<PageRange> ranges = new ArrayList<PageRange>();
+		int start = pages.get(0);
+		int end = start;
+		for (int i = 1; i < pages.size(); i++) {
+			int page = pages.get(i);
+			if (page == end + 1) {
+				end = page;
+			} else {
+				ranges.add(new PageRange(start, end));
+				start = page;
+				end = page;
+			}
+		}
+		ranges.add(new PageRange(start, end));
+		return ranges.toArray(new PageRange[ranges.size()]);
 	}
 
 	private void showKeyboard() {

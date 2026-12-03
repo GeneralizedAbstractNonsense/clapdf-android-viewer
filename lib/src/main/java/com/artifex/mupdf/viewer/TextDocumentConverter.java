@@ -39,6 +39,7 @@ final class TextDocumentConverter {
 
 		boolean inQuotes = false;
 		boolean rowStarted = false;
+		boolean tableStarted = false;
 		boolean fieldStarted = false;
 		int firstChar = reader.read();
 		if (firstChar == 0xfeff)
@@ -47,7 +48,11 @@ final class TextDocumentConverter {
 
 		while (c != -1) {
 			if (!rowStarted) {
-				writer.write("<p class=\"csv-row\">");
+				if (!tableStarted) {
+					writer.write("<table>");
+					tableStarted = true;
+				}
+				writer.write("<tr><td>");
 				rowStarted = true;
 				fieldStarted = false;
 			}
@@ -68,10 +73,10 @@ final class TextDocumentConverter {
 					writer.write("&quot;");
 				}
 			} else if (!inQuotes && c == delimiter) {
-				writer.write(" | ");
+				writer.write("</td><td>");
 				fieldStarted = false;
 			} else if (!inQuotes && (c == '\n' || c == '\r')) {
-				writer.write("</p>");
+				writer.write("</td></tr>");
 				if (c == '\r') {
 					int next = reader.read();
 					if (next != '\n' && next != -1)
@@ -95,7 +100,9 @@ final class TextDocumentConverter {
 		}
 
 		if (rowStarted)
-			writer.write("</p>");
+			writer.write("</td></tr>");
+		if (tableStarted)
+			writer.write("</table>");
 		writer.write("</body></html>");
 		writer.flush();
 	}
@@ -305,10 +312,11 @@ final class TextDocumentConverter {
 
 	private static void writeHtmlStart(BufferedWriter writer) throws IOException {
 		writer.write("<!doctype html><html><head><meta charset=\"utf-8\"><style>"
-				+ "body{font-family:sans-serif;margin:1em;white-space:pre-wrap;overflow-wrap:break-word}"
-				+ ".csv-row{border-bottom:1px solid #888;padding:.35em 0;margin:.25em 0;overflow-wrap:break-word}"
-				+ "table{border-collapse:collapse;width:100%}"
-				+ "td{border:1px solid #888;padding:4px;vertical-align:top}"
+				+ "body{font-family:sans-serif;margin:1em}"
+				+ "table{border-collapse:collapse;width:max-content;font-size:13pt}"
+				+ "tr:first-child{font-weight:600;background-color:#f2f2f7}"
+				+ "tr:nth-child(even){background-color:#fafafc}"
+				+ "td{border:1px solid #888;padding:8px 12px;vertical-align:top;white-space:nowrap}"
 				+ "p{margin:.5em 0}ul{padding-left:2em}"
 				+ "</style></head><body>");
 	}

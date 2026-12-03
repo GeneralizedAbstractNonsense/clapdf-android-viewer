@@ -110,6 +110,18 @@
 					android:src="@drawable/ic_toc_white_24dp"
 					/>
 
+				<ImageButton
+					android:id="@+id/shareButton"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					android:minWidth="48dp"
+					android:minHeight="48dp"
+					android:contentDescription="@string/share_and_print"
+					android:background="@drawable/button"
+					android:src="@drawable/ic_share_white_24dp"
+					android:visibility="gone"
+					/>
+
 			</LinearLayout>
 
 			<LinearLayout
